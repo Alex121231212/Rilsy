@@ -40,8 +40,8 @@ try:
 except Exception:
     pass
 
-DEEPINFRA_URL = "https://api.deepinfra.com/v1/openai/chat/completions"
-MODEL = os.getenv("CLAUDE_MODEL", "anthropic/claude-3-7-sonnet-latest")
+COMETA_URL = "https://api.cometapi.com/v1/chat/completions"
+MODEL = os.getenv("CLAUDE_MODEL", "grok-4-1-fast-non-reasoning")
 
 # ---------- utils ----------
 
@@ -175,35 +175,24 @@ def merge_episodes(all_eps: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     norm.sort(key=lambda x: x["start_hms"])
     return norm
 
-def call_claude_cached(prompt_text: str, chunk_text: str, prev_chunk_summary: Optional[str], timeout: int = 60) -> Dict[str, Any]:
+def call_claude_cached(prompt_text: str, chunk_text: str, prev_chunk_summary: Optional[str], timeout: int = 180) -> Dict[str, Any]:
     """
     Вызываем DeepInfra OpenAI-совместимый endpoint, включая Prompt Caching.
     - Ставим заголовок anthropic-beta: prompt-caching-2024-07-31
     - В system-контенте ставим cache_control={"type":"ephemeral"}
     - Передаём краткий summary прошлого блока как контекст (assistant-сообщение)
     """
-    key = os.getenv("DEEPINFRA_KEY", "").strip()
+    key = os.getenv("COMETA_API_KEY", "").strip()
     if not key:
-        raise RuntimeError("DEEPINFRA_KEY пуст")
+        raise RuntimeError("COMETA_API_KEY пуст")
 
     headers = {
         "Authorization": f"Bearer {key}",
         "Content-Type": "application/json",
-        # включаем Anthropic Prompt Caching
-        "anthropic-beta": "prompt-caching-2024-07-31",
     }
 
-    system_blocks = [
-        {
-            "type": "text",
-            "text": prompt_text,
-            # кешируем всю статичную инструкцию
-            "cache_control": {"type": "ephemeral"}
-        }
-    ]
-
     messages: List[Dict[str, Any]] = [
-        {"role": "system", "content": system_blocks},
+        {"role": "system", "content": prompt_text},
     ]
 
     if prev_chunk_summary:
@@ -246,7 +235,7 @@ def call_claude_cached(prompt_text: str, chunk_text: str, prev_chunk_summary: Op
     # простые ретраи на 429/5xx и ошибки парсинга JSON
     for attempt in range(1, 6):
         try:
-            r = requests.post(DEEPINFRA_URL, headers=headers, json=body, timeout=timeout)
+            r = requests.post(COMETA_URL, headers=headers, json=body, timeout=timeout)
             if r.status_code in (429,) or 500 <= r.status_code < 600:
                 wait = min(20, attempt * 3)
                 time.sleep(wait)
@@ -280,6 +269,77 @@ def call_claude_cached(prompt_text: str, chunk_text: str, prev_chunk_summary: Op
             time.sleep(2 * attempt)
 
     raise RuntimeError("Claude call failed after retries")
+
+def refine_episodes(
+    rows: List[Dict[str, Any]],
+    episodes: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    Второй проход: уточняет границы эпизодов по окружающему контексту.
+    Для каждого батча эпизодов берём ±90 сек транскрипта и просим AI
+    проверить/подвинуть start_hms/end_hms к границам предложений.
+    """
+    if not episodes:
+        return episodes
+
+    print(f"🔍 Уточняю границы {len(episodes)} эпизодов (2-й проход)...")
+
+    refine_system = (
+        "Ты уточняешь границы эпизодов для рилсов.\n"
+        "Для каждого эпизода:\n"
+        "1. Проверь по транскрипту — начинается ли с НАЧАЛА мысли (не с середины фразы)\n"
+        "2. Заканчивается ли на ЗАВЕРШЕНИИ мысли (не обрывается)\n"
+        "3. Длительность 30–60 секунд\n"
+        "Если границы неточные — сдвинь start_hms/end_hms к ближайшей границе предложения.\n"
+        "Верни СТРОГО JSON: {\"episodes\": [...]}.\n"
+        "Сохрани ВСЕ поля (title, summary, integrity_score), меняй только start_hms/end_hms."
+    )
+
+    refined: List[Dict[str, Any]] = []
+    batch_size = 4
+
+    for i in range(0, len(episodes), batch_size):
+        batch = episodes[i : i + batch_size]
+
+        # Контекст: ±90 сек вокруг крайних эпизодов батча
+        min_s = min(hms_to_sec(*ep["start_hms"].split(":")) for ep in batch) - 90
+        max_e = max(hms_to_sec(*ep["end_hms"].split(":")) for ep in batch) + 90
+        min_s = max(0, min_s)
+
+        ctx_rows = [r for r in rows if r["end"] > min_s and r["start"] < max_e]
+        ctx_text = "\n".join(
+            f"[{sec_to_hms(r['start'])} - {sec_to_hms(r['end'])}] {r['text']}"
+            for r in ctx_rows
+        )
+
+        eps_json = json.dumps(batch, ensure_ascii=False, indent=2)
+        user_text = (
+            f"ЭПИЗОДЫ ДЛЯ УТОЧНЕНИЯ:\n{eps_json}\n\n"
+            f"ТРАНСКРИПТ (контекст):\n{ctx_text}"
+        )
+
+        try:
+            resp = call_claude_cached(refine_system, user_text, None)
+            refined_eps = resp.get("episodes", batch)
+            if isinstance(refined_eps, list) and len(refined_eps) > 0:
+                refined.extend(refined_eps)
+                adj = sum(
+                    1
+                    for old, new in zip(batch, refined_eps)
+                    if old.get("start_hms") != new.get("start_hms")
+                    or old.get("end_hms") != new.get("end_hms")
+                )
+                if adj:
+                    print(f"  ✏️  Батч {i // batch_size + 1}: скорректировано {adj}/{len(batch)} эпизодов")
+            else:
+                refined.extend(batch)
+        except Exception as e:
+            print(f"⚠️ Ошибка уточнения батча {i // batch_size + 1}: {e}")
+            refined.extend(batch)
+
+    print(f"✅ Уточнение завершено: {len(refined)} эпизодов")
+    return refined
+
 
 def build_chunk_text(rows: List[Dict[str, Any]]) -> str:
     # склеиваем в компактный текст (каждая строка — как в исходном транскрипте)
@@ -324,6 +384,11 @@ def main():
             all_eps.extend(eps)
 
     merged = merge_episodes(all_eps)
+
+    # --- Второй проход: уточняем границы ---
+    if merged:
+        merged = refine_episodes(rows, merged)
+        merged = merge_episodes(merged)
 
     # финальный общий summary (опциональный шаг, дёшево: суммаризируем только summaries)
     overall_summary = ""
@@ -392,6 +457,12 @@ def run_ai_processor(transcript_path: str, output_path: str, minutes: int = 30) 
 
     merged = merge_episodes(all_eps)
 
+    # --- Второй проход: уточняем границы ---
+    if merged:
+        merged = refine_episodes(rows, merged)
+        # Повторный merge на случай если refinement сдвинул границы
+        merged = merge_episodes(merged)
+
     # финальный общий summary (опциональный шаг)
     overall_summary = ""
     if chunk_summaries:
@@ -414,7 +485,7 @@ def run_ai_processor(transcript_path: str, output_path: str, minutes: int = 30) 
         "episodes": merged,
         "overall_summary": overall_summary,
     }
-    
+
     Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(out_obj, f, ensure_ascii=False, indent=2)

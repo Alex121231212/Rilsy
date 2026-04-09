@@ -7,8 +7,9 @@ import re
 import json
 import time
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 
 import requests
 import transcript_backup
@@ -68,12 +69,13 @@ def transcribe_with_deepinfra_api(
         try:
             with open(audio_path, "rb") as audio_file:
                 files = {"file": audio_file}
-                data = {
-                    "model": MODEL,
-                    "language": language,
-                    "response_format": "verbose_json",
-                    "timestamp_granularities": "segment"
-                }
+                data = [
+                    ("model", MODEL),
+                    ("language", language),
+                    ("response_format", "verbose_json"),
+                    ("timestamp_granularities[]", "segment"),
+                    ("timestamp_granularities[]", "word"),
+                ]
                 
                 response = requests.post(
                     DEEPINFRA_URL, 
@@ -104,65 +106,31 @@ def transcribe_with_deepinfra_api(
     raise RuntimeError("Не удалось выполнить транскрибацию")
 
 def split_segments_by_window(
-    segments: List[Dict[str, Any]], 
-    start_offset: float, 
+    segments: List[Dict[str, Any]],
+    start_offset: float,
     window_sec: int = 5
 ) -> List[str]:
     """
-    УЛУЧШЕННАЯ постобработка: разбивает сегменты Whisper на фиксированные окна по window_sec секунд
-    Whisper API возвращает сегменты по фразам, а нам нужны ровные 5-сек окна для Claude
+    Постобработка: использует естественные фразовые границы Whisper.
+    Каждый сегмент Whisper = одна фраза/предложение с точными таймкодами.
+    Передаём их как есть, чтобы AI получал целые мысли для анализа.
+    (window_sec сохранён для обратной совместимости, но не используется)
     """
-    
+
     if not segments:
         return []
-    
-    # Собираем все слова с абсолютными таймкодами
-    all_words = []
+
+    lines = []
     for seg in segments:
         seg_start = float(seg.get("start", 0.0)) + start_offset
         seg_end = float(seg.get("end", 0.0)) + start_offset
         text = str(seg.get("text", "")).strip()
-        
+
         if text:
-            all_words.append({
-                "start": seg_start,
-                "end": seg_end,
-                "text": text
-            })
-    
-    if not all_words:
-        return []
-    
-    # Определяем границы
-    total_start = all_words[0]["start"]
-    total_end = all_words[-1]["end"]
-    
-    # Создаем фиксированные 5-секундные окна
-    lines = []
-    current_time = total_start
-    
-    while current_time < total_end:
-        window_start = current_time
-        window_end = min(current_time + window_sec, total_end)
-        
-        # Собираем все слова, которые попадают в это окно
-        window_texts = []
-        for word in all_words:
-            # Слово попадает в окно, если его начало или середина в диапазоне
-            word_center = (word["start"] + word["end"]) / 2
-            if window_start <= word_center < window_end:
-                window_texts.append(word["text"])
-        
-        # Создаем строку для этого окна
-        if window_texts:
-            merged_text = " ".join(window_texts).strip()
-            if merged_text:
-                start_str = seconds_to_time_str(window_start)
-                end_str = seconds_to_time_str(window_end)
-                lines.append(f"[{start_str} - {end_str}] {merged_text}")
-        
-        current_time += window_sec
-    
+            start_str = seconds_to_time_str(seg_start)
+            end_str = seconds_to_time_str(seg_end)
+            lines.append(f"[{start_str} - {end_str}] {text}")
+
     return lines
 
 def transcribe_chunks_with_api(
@@ -199,43 +167,58 @@ def transcribe_chunks_with_api(
         raise FileNotFoundError(f"Не найдено MP4 файлов в {chunks_folder}")
     
     print(f"📦 Найдено {len(mp4_files)} чанков для обработки")
-    
-    all_transcript_lines = []
-    all_original_responses = []  # Для сохранения оригинальных ответов Whisper
-    
+
+    # Подготавливаем задачи: (idx, mp4_path, start_offset)
+    tasks: List[Tuple[int, Path, float]] = []
     for idx, mp4_path in enumerate(mp4_files):
-        # Определяем временной оффсет для этого чанка
         start_offset = 0.0
         if idx < len(cuts):
-            start_time_str = cuts[idx]["start"]
-            start_offset = time_str_to_seconds(start_time_str)
-        
+            start_offset = time_str_to_seconds(cuts[idx]["start"])
+        tasks.append((idx, mp4_path, start_offset))
+
+    # Параллельная транскрибация (5 воркеров чтобы не словить rate limit)
+    max_workers = min(5, len(tasks))
+    print(f"🚀 Параллельная транскрибация: {max_workers} потоков")
+
+    def _transcribe_one(task: Tuple[int, Path, float]) -> Tuple[int, Path, float, Optional[Dict], Optional[str]]:
+        idx, mp4_path, start_offset = task
         print(f"▶️  [{idx+1:03d}/{len(mp4_files)}] {mp4_path.name} (offset={seconds_to_time_str(start_offset)})")
-        
         try:
-            # Транскрибируем чанк через API
             result = transcribe_with_deepinfra_api(str(mp4_path), language=language)
-            segments = result.get("segments", [])
-            
-            # Сохраняем оригинальный ответ для backup
-            chunk_response = {
-                "chunk_index": idx,
-                "chunk_file": mp4_path.name,
-                "start_offset": start_offset,
-                "whisper_result": result
-            }
-            all_original_responses.append(chunk_response)
-            
-            # Разбиваем на окна и добавляем к общему транскрипту
-            chunk_lines = split_segments_by_window(segments, start_offset, window_sec)
-            all_transcript_lines.extend(chunk_lines)
-            
-            print(f"✅ Обработано: {len(chunk_lines)} строк транскрипта")
-            
+            return (idx, mp4_path, start_offset, result, None)
         except Exception as e:
-            print(f"❌ Ошибка при обработке {mp4_path.name}: {e}")
-            # Продолжаем с следующим файлом
-            continue
+            return (idx, mp4_path, start_offset, None, str(e))
+
+    # Запускаем все чанки параллельно
+    results_map: Dict[int, Tuple[Path, float, Optional[Dict]]] = {}
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {pool.submit(_transcribe_one, t): t[0] for t in tasks}
+        for future in as_completed(futures):
+            idx, mp4_path, start_offset, result, error = future.result()
+            if error:
+                print(f"❌ Ошибка при обработке {mp4_path.name}: {error}")
+            else:
+                segments = result.get("segments", [])
+                print(f"✅ [{idx+1:03d}/{len(mp4_files)}] {mp4_path.name}: {len(segments)} сегментов")
+                results_map[idx] = (mp4_path, start_offset, result)
+
+    # Собираем результаты В ПОРЯДКЕ чанков
+    all_transcript_lines = []
+    all_original_responses = []
+    for idx in sorted(results_map.keys()):
+        mp4_path, start_offset, result = results_map[idx]
+        segments = result.get("segments", [])
+
+        chunk_response = {
+            "chunk_index": idx,
+            "chunk_file": mp4_path.name,
+            "start_offset": start_offset,
+            "whisper_result": result
+        }
+        all_original_responses.append(chunk_response)
+
+        chunk_lines = split_segments_by_window(segments, start_offset, window_sec)
+        all_transcript_lines.extend(chunk_lines)
     
     # Сохраняем оригинальные ответы Whisper в backup
     if job_id and all_original_responses:
@@ -301,6 +284,26 @@ def transcribe_chunks_with_api(
         except Exception as e:
             print(f"⚠️ Не удалось сохранить оригинальные сегменты: {e}")
     
+    # Сохраняем word-level таймкоды для snap-to-silence
+    word_timestamps_path = str(Path(output_file).parent / "word_timestamps.json")
+    try:
+        all_words = []
+        for chunk_resp in all_original_responses:
+            offset = chunk_resp["start_offset"]
+            words = chunk_resp["whisper_result"].get("words", [])
+            for w in words:
+                all_words.append({
+                    "word": w.get("word", ""),
+                    "start": round(float(w.get("start", 0)) + offset, 3),
+                    "end": round(float(w.get("end", 0)) + offset, 3),
+                })
+        if all_words:
+            with open(word_timestamps_path, "w", encoding="utf-8") as f:
+                json.dump(all_words, f, ensure_ascii=False)
+            print(f"📝 Word-level таймкоды: {len(all_words)} слов → {word_timestamps_path}")
+    except Exception as e:
+        print(f"⚠️ Не удалось сохранить word timestamps: {e}")
+
     print(f"🎉 Транскрипция завершена!")
     print(f"📄 Сохранено в: {output_file}")
     print(f"📊 Всего строк: {len(all_transcript_lines)}")

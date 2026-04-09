@@ -25,6 +25,82 @@ from typing import List, Dict, Any, Tuple
 # ffmpeg используется как системная зависимость
 FFMPEG_BIN = "ffmpeg"
 
+
+def detect_silences(
+    video_path: str,
+    search_start: float,
+    search_duration: float,
+    noise_db: float = -30,
+    min_silence_dur: float = 0.25,
+) -> List[Tuple[float, float]]:
+    """
+    Detect silence periods using ffmpeg silencedetect.
+    Returns [(silence_start_abs, silence_end_abs), ...] in absolute seconds.
+    """
+    cmd = [
+        FFMPEG_BIN, "-hide_banner",
+        "-ss", f"{max(0, search_start):.3f}",
+        "-t", f"{search_duration:.3f}",
+        "-i", video_path,
+        "-af", f"silencedetect=noise={noise_db}dB:d={min_silence_dur}",
+        "-f", "null", "-",
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except Exception:
+        return []
+
+    stderr = result.stderr
+    starts = [float(m.group(1)) for m in re.finditer(r"silence_start:\s*([\d.]+)", stderr)]
+    ends = [float(m.group(1)) for m in re.finditer(r"silence_end:\s*([\d.]+)", stderr)]
+
+    offset = max(0, search_start)
+    silences = []
+    for i in range(min(len(starts), len(ends))):
+        silences.append((starts[i] + offset, ends[i] + offset))
+    if len(starts) > len(ends):
+        silences.append((starts[-1] + offset, offset + search_duration))
+    return silences
+
+
+def snap_to_silence(
+    video_path: str,
+    target_start: float,
+    target_end: float,
+    margin: float = 3.0,
+) -> Tuple[float, float]:
+    """
+    Snap episode start/end to nearest silence boundaries.
+    Start → silence_end (speech begins after pause).
+    End   → silence_start (speech ends, pause begins).
+    """
+    # --- snap START ---
+    s_from = max(0, target_start - margin)
+    start_silences = detect_silences(video_path, s_from, margin * 2)
+
+    new_start = target_start
+    if start_silences:
+        best = min(start_silences, key=lambda s: abs(s[1] - target_start))
+        if abs(best[1] - target_start) <= margin:
+            new_start = best[1]
+
+    # --- snap END ---
+    e_from = max(0, target_end - margin)
+    end_silences = detect_silences(video_path, e_from, margin * 2)
+
+    new_end = target_end
+    if end_silences:
+        best = min(end_silences, key=lambda s: abs(s[0] - target_end))
+        if abs(best[0] - target_end) <= margin:
+            new_end = best[0]
+
+    # Guard: keep duration 20-75 sec, otherwise fall back
+    dur = new_end - new_start
+    if dur < 20 or dur > 75:
+        return target_start, target_end
+
+    return round(new_start, 3), round(new_end, 3)
+
 def _hms_to_seconds(hms: str) -> float:
     h, m, s = hms.split(":")
     return int(h) * 3600 + int(m) * 60 + float(s)
@@ -94,6 +170,13 @@ def cut_reels(video_path: str, episodes_json: str, output_dir: str) -> List[str]
         start, end, title = _parse_episode(ep)
         if end <= start:
             continue
+
+        # Snap to silence: подгоняем границы к паузам в речи
+        snapped_start, snapped_end = snap_to_silence(video_path, start, end)
+        if (snapped_start, snapped_end) != (start, end):
+            print(f"  🔇 #{i} snap: [{_sec_to_hms(start)}-{_sec_to_hms(end)}] → [{_sec_to_hms(snapped_start)}-{_sec_to_hms(snapped_end)}]")
+            start, end = snapped_start, snapped_end
+
         name = f"{i:02d}_{_safe_slug(title) if title else _sec_to_hms(start)}.mp4"
         out_mp4 = str(out / name)
         _ffmpeg_cut(video_path, out_mp4, start, end)

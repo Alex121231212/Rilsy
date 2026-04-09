@@ -112,7 +112,13 @@ def save_config(cfg: Dict[str, Any]) -> None:
 def load_jobs() -> None:
     if not JOBS_PATH.exists():
         return
-    data = json.loads(JOBS_PATH.read_text(encoding="utf-8"))
+    text = JOBS_PATH.read_text(encoding="utf-8").strip()
+    if not text:
+        return
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return
     if isinstance(data, dict):
         jobs.update(data)
 
@@ -293,7 +299,7 @@ def collect_metrics(cfg: Dict[str, Any], job: Dict[str, Any]) -> None:
     if reels_dir.exists():
         reel_files = sorted(reels_dir.glob("*.mp4"))
         metrics["reels_count"] = len(reel_files)
-        metrics["reels_preview"] = [f.name for f in reel_files[:3]]
+        metrics["reels_preview"] = [f.name for f in reel_files]
 
     if metrics.get("duration_sec"):
         metrics["duration_min"] = round(float(metrics["duration_sec"]) / 60.0, 2)

@@ -87,7 +87,8 @@ function renderJobsTable() {
     </div>`;
   }).join("");
 
-  container.innerHTML = header + rows;
+  const html = header + rows;
+  if (container.innerHTML !== html) container.innerHTML = html;
 }
 
 function renderVideos() {
@@ -98,26 +99,62 @@ function renderVideos() {
     container.innerHTML = "<div class='muted'>Пока нет готовых видео</div>";
     return;
   }
+
+  // Строим данные и сравниваем с предыдущими чтобы не перерисовывать
+  const key = JSON.stringify(doneJobs.map(j => j.id + (j.metrics?.reels_count || 0)));
+  if (container.dataset.key === key) return;
+  container.dataset.key = key;
+
   container.innerHTML = doneJobs.map((job) => {
     const title = job.metrics?.title || job.url;
     const reelsCount = job.metrics?.reels_count ?? job.reels_count ?? 0;
-    const archive = job.download_url ? `<a href="${job.download_url}" target="_blank">Скачать архив</a>` : "Архив не создан";
+    const archive = job.download_url ? `<a href="${job.download_url}" target="_blank" class="primary btn-sm">Скачать архив (${reelsCount} рилсов)</a>` : "";
+    const previewFiles = job.metrics?.reels_preview || [];
 
-    let preview = "";
-    const previewFile = job.metrics?.reels_preview?.[0];
-    if (job.engine_job_id && previewFile) {
-      preview = `<video controls src="/media/${job.engine_job_id}/${previewFile}"></video>`;
+    let videos = "";
+    if (job.engine_job_id && previewFiles.length) {
+      videos = previewFiles.map((f) => {
+        const src = `/media/${job.engine_job_id}/${encodeURIComponent(f)}`;
+        return `<div class="reel-thumb" onclick="openPlayer('${src}')">
+          <video preload="metadata" muted src="${src}"></video>
+          <div class="play-icon">&#9654;</div>
+        </div>`;
+      }).join("");
     } else {
-      preview = `<div class="muted">Превью нет (reels удалены)</div>`;
+      videos = `<div class="muted">Превью нет (reels удалены)</div>`;
     }
 
     return `<div class="video-card">
       <strong>${title}</strong>
-      <div class="muted">Рилсов: ${reelsCount}</div>
-      ${preview}
+      <div class="reels-grid">${videos}</div>
       ${archive}
     </div>`;
   }).join("");
+}
+
+function openPlayer(src) {
+  let overlay = qs("#videoOverlay");
+  if (!overlay) {
+    overlay = document.createElement("div");
+    overlay.id = "videoOverlay";
+    overlay.innerHTML = `<div class="overlay-bg"></div><div class="overlay-content"><video id="overlayVideo" controls autoplay></video><button class="overlay-close">&times;</button></div>`;
+    document.body.appendChild(overlay);
+    overlay.querySelector(".overlay-bg").addEventListener("click", closePlayer);
+    overlay.querySelector(".overlay-close").addEventListener("click", closePlayer);
+  }
+  const vid = qs("#overlayVideo");
+  vid.src = src;
+  vid.play();
+  overlay.classList.add("active");
+}
+
+function closePlayer() {
+  const overlay = qs("#videoOverlay");
+  if (!overlay) return;
+  const vid = qs("#overlayVideo");
+  vid.pause();
+  vid.src = "";
+  overlay.classList.remove("active");
 }
 
 function renderCosts() {

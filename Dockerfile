@@ -11,6 +11,7 @@ WORKDIR /app
 
 COPY web /app/web
 COPY engine /app/engine
+RUN rm -f "/app/engine/Сатсанги.txt" /app/engine/bot.py /app/engine/yadisk_uploader.py /app/engine/test_real_upload.py
 
 RUN pip install -r /app/web/requirements_web.txt \
     && pip install -r /app/engine/requirements.docker.txt
