@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.env
+*.egg-info/
+data/jobs/
+data/transcripts_backup/
+public_downloads/
+models/
+*.log
+.venv/
+jobs.json
+.DS_Store

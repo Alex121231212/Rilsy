@@ -1,0 +1,28 @@
+{
+  "engine_dir": "/app/engine",
+  "server": {
+    "host": "0.0.0.0",
+    "port": 8022
+  },
+  "pipeline": {
+    "cut_min": 10,
+    "analysis_min": 30,
+    "vertical_mode": "smart",
+    "static_zoom": 0.75,
+    "target_face": 0.25,
+    "safety_gain": 1.4,
+    "keep_source": false,
+    "keep_reels": true
+  },
+  "providers": {
+    "deepinfra_key": "",
+    "cometa_key": "",
+    "claude_model": "anthropic/claude-3-7-sonnet-latest"
+  },
+  "pricing": {
+    "whisper_usd_per_min": 0.006,
+    "chars_per_token": 4.0,
+    "llm_input_usd_per_1m": 3.0,
+    "llm_output_usd_per_1m": 15.0
+  }
+}

@@ -1,0 +1,17 @@
+# БАЗОВЫЕ (обязательные)
+aiogram>=3.4,<4.0
+requests>=2.32.0
+yt-dlp>=2024.8.6
+python-dotenv>=1.0.1
+
+# ТРАНСКРИПЦИЯ — ИСПОЛЬЗУЕМ whisper (CPU, работает с системным ffmpeg)
+openai-whisper>=20231117
+
+# OpenCV для детекции лиц (замена ONNX/mediapipe)
+opencv-python>=4.8.0
+# Альтернатива для серверов без GUI:
+# opencv-python-headless>=4.8.0
+
+# Базовые библиотеки для работы с изображениями и массивами
+numpy>=1.24
+Pillow>=10.0.0

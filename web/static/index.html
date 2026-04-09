@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dasha Shorts Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="bg-blur"></div>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">DS</div>
+        <div>
+          <div class="brand-title">Dasha Shorts Studio</div>
+          <div class="brand-subtitle">YouTube → Рилсы → Архив</div>
+        </div>
+      </div>
+      <nav class="nav">
+        <button class="nav-btn active" data-page="upload">Загрузка</button>
+        <button class="nav-btn" data-page="jobs">Процессы</button>
+        <button class="nav-btn" data-page="videos">Видео</button>
+        <button class="nav-btn" data-page="settings">Вертикализация</button>
+        <button class="nav-btn" data-page="providers">Провайдеры</button>
+        <button class="nav-btn" data-page="costs">Стоимость</button>
+      </nav>
+    </aside>
+
+    <main class="container">
+    <section class="page active" id="page-upload">
+      <div class="card hero">
+        <div>
+          <h1>Запуск обработки</h1>
+          <p class="muted">Вставь ссылку на YouTube — система сама скачает, нарежет, транскрибирует и соберет рилсы.</p>
+          <div class="input-row">
+            <input id="urlInput" type="text" placeholder="https://www.youtube.com/watch?v=..." />
+            <button id="startBtn" class="primary">Старт</button>
+          </div>
+          <div id="startStatus" class="hint"></div>
+        </div>
+        <div class="hero-panel">
+          <div class="stat">
+            <div class="stat-label">Очередь</div>
+            <div class="stat-value" id="queueCount">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">В работе</div>
+            <div class="stat-value" id="runningCount">0</div>
+          </div>
+          <div class="stat">
+            <div class="stat-label">Готово</div>
+            <div class="stat-value" id="doneCount">0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h2>Текущая задача</h2>
+          <span id="currentJobId" class="pill">—</span>
+        </div>
+        <div class="progress">
+          <div class="progress-bar" id="progressBar"></div>
+        </div>
+        <div class="progress-meta">
+          <div id="progressStage">Стадия: —</div>
+          <div id="progressValue">0%</div>
+        </div>
+        <div class="log-box" id="logBox"></div>
+      </div>
+    </section>
+
+    <section class="page" id="page-jobs">
+      <div class="card">
+        <div class="card-header">
+          <h2>Очередь и история</h2>
+          <span class="muted">Обновляется каждые 3 секунды</span>
+        </div>
+        <div class="table" id="jobsTable"></div>
+      </div>
+    </section>
+
+    <section class="page" id="page-videos">
+      <div class="card">
+        <div class="card-header">
+          <h2>Готовые видео</h2>
+          <span class="muted">Архивы и превью рилсов</span>
+        </div>
+        <div class="grid" id="videosGrid"></div>
+      </div>
+    </section>
+
+    <section class="page" id="page-settings">
+      <div class="card">
+        <div class="card-header">
+          <h2>Настройки вертикализации</h2>
+          <span class="muted">Эти параметры используются при каждом запуске</span>
+        </div>
+        <form id="settingsForm" class="form-grid">
+          <label>Длина чанка (мин)
+            <input name="cut_min" type="number" min="1" step="1" />
+          </label>
+          <label>Окно анализа (мин)
+            <input name="analysis_min" type="number" min="5" step="1" />
+          </label>
+          <label>Режим вертикализации
+            <select name="vertical_mode">
+              <option value="smart">smart</option>
+              <option value="static">static</option>
+              <option value="off">off</option>
+            </select>
+          </label>
+          <label>Static zoom
+            <input name="static_zoom" type="number" min="0.6" max="1" step="0.01" />
+          </label>
+          <label>Target face
+            <input name="target_face" type="number" min="0.1" max="0.5" step="0.01" />
+          </label>
+          <label>Safety gain
+            <input name="safety_gain" type="number" min="1" max="2" step="0.05" />
+          </label>
+          <label class="checkbox">Сохранять source.mp4
+            <input name="keep_source" type="checkbox" />
+          </label>
+          <label class="checkbox">Сохранять reels/ (для превью)
+            <input name="keep_reels" type="checkbox" />
+          </label>
+          <button class="primary" type="submit">Сохранить</button>
+          <span id="settingsStatus" class="hint"></span>
+        </form>
+      </div>
+    </section>
+
+    <section class="page" id="page-providers">
+      <div class="card">
+        <div class="card-header">
+          <h2>Провайдеры API</h2>
+          <span class="muted">Ключи хранятся локально на сервере</span>
+        </div>
+        <form id="providersForm" class="form-grid">
+          <label>DeepInfra API Key
+            <input name="deepinfra_key" type="password" placeholder="sk-..." />
+          </label>
+          <label>Cometa API Key
+            <input name="cometa_key" type="password" placeholder="sk-..." />
+          </label>
+          <label>Модель анализа (Claude)
+            <input name="claude_model" type="text" placeholder="anthropic/claude-3-7-sonnet-latest" />
+          </label>
+          <button class="primary" type="submit">Сохранить</button>
+          <span id="providersStatus" class="hint"></span>
+        </form>
+      </div>
+    </section>
+
+    <section class="page" id="page-costs">
+      <div class="card">
+        <div class="card-header">
+          <h2>Стоимость</h2>
+          <span class="muted">Расчет приблизительный по длине транскрипта</span>
+        </div>
+        <form id="costsForm" class="form-grid">
+          <label>Whisper $/мин
+            <input name="whisper_usd_per_min" type="number" step="0.0001" />
+          </label>
+          <label>Chars per token
+            <input name="chars_per_token" type="number" step="0.1" />
+          </label>
+          <label>LLM input $/1M
+            <input name="llm_input_usd_per_1m" type="number" step="0.01" />
+          </label>
+          <label>LLM output $/1M
+            <input name="llm_output_usd_per_1m" type="number" step="0.01" />
+          </label>
+          <button class="primary" type="submit">Сохранить</button>
+          <span id="costsStatus" class="hint"></span>
+        </form>
+
+        <div class="card-subsection">
+          <h3>Оценка по последним задачам</h3>
+          <div class="table" id="costsTable"></div>
+        </div>
+      </div>
+    </section>
+    </main>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
